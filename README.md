@@ -55,3 +55,11 @@ npm run build
 ```
 
 Signup, sign-in, email delivery, account isolation, and persistence require a running PostgreSQL database and a working SMTP configuration to test end-to-end.
+
+## Administrator MFA and auth hardening
+
+Before deploying the migration, provision a unique random 20-byte or longer Base32 TOTP seed per administrator through your trusted secret manager. Set ADMIN_TOTP_SECRETS to a JSON object keyed by lowercase administrator email. Enroll each seed privately in an authenticator app (SHA1, 6 digits, 30 seconds), never commit or log it, and verify a working code in staging. Administrators must use email/password plus the authenticator code; Google login is disabled for admins. Old admin sessions without the MFA claim are invalidated; new admin sessions last at most 24 hours. Reused TOTP steps are rejected atomically. For recovery, a trusted operator must replace the affected secret, increment sessionVersion and reset lastAdminTotpStep to -1 in a controlled database transaction. Do not expose seeds in client configuration.
+
+Run npm run db:deploy and npm run db:generate before release. Google OAuth tokens are not needed by this app: the migration clears previously stored access, refresh and ID tokens and the adapter stores identity fields only. If previously exposed, revoke them with Google; deletion does not revoke tokens. Rate limiting now serializes admission per bucket with PostgreSQL transaction advisory locks; login-account limits are independent of IP. Schedule periodic cleanup of old RateLimitEntry rows (older than 24 hours). Use a trusted ingress that overwrites forwarded IP headers.
+
+Before merging, run tests, lint and build, then test simultaneous login attempts, replay rejection, admin Google rejection, admin promotion/old sessions, and ordinary Google sign-in against a configured staging database.
