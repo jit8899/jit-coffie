@@ -8,13 +8,17 @@ export const hashToken = (value: string) => createHash("sha256").update(value).d
 export async function enforceRateLimit(scope: string, maximum: number, windowMinutes: number) {
   const h = await headers();
   const ip = h.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "unknown";
-  const key = hashToken(`${scope}:${ip}`);
-  const since = new Date(Date.now() - windowMinutes * 60_000);
-  const count = await db.rateLimitEntry.count({ where: { key, createdAt: { gte: since } } });
-  if (count >= maximum) return false;
-  if (count % 100 === 0) await db.rateLimitEntry.deleteMany({ where: { createdAt: { lt: new Date(Date.now() - 24 * 60 * 60_000) } } });
-  await db.rateLimitEntry.create({ data: { key } });
-  return true;
+  // Account limits must not reset when a request comes from another IP.
+  const key = hashToken(scope.startsWith("login-account:") ? scope : `${scope}:${ip}`);
+  return db.$transaction(async (tx) => {
+    // PostgreSQL transaction-scoped lock shared by all application instances.
+    await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
+    const since = new Date(Date.now() - windowMinutes * 60_000);
+    const count = await tx.rateLimitEntry.count({ where: { key, createdAt: { gte: since } } });
+    if (count >= maximum) return false;
+    await tx.rateLimitEntry.create({ data: { key } });
+    return true;
+  }, { isolationLevel: "ReadCommitted" });
 }
 
 export async function assertSameOrigin(request: Request) {
